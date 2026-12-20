@@ -1,6 +1,7 @@
 'use client';
 
 import { ArrowCounterClockwise, SlidersHorizontal } from '@phosphor-icons/react';
+import { IS_STATIC } from '@/lib/base-path';
 import {
   DEFAULT_FILTERS,
   type FilterState,
@@ -223,44 +224,48 @@ export function Toolbar({
 
           {/* Sliders */}
           <div className="space-y-3">
-            <SliderField
-              label="ADAD Hold Radius"
-              valueDisplay={`${filters.maxHoldRadius}u`}
-              value={filters.maxHoldRadius}
-              min={30}
-              max={140}
-              step={5}
-              onChange={(v) => onChange({ maxHoldRadius: v })}
-            />
-            <SliderField
-              label="Min Hold Time"
-              valueDisplay={`${filters.minHoldSeconds.toFixed(1)}s`}
-              value={filters.minHoldSeconds}
-              min={0.5}
-              max={4.0}
-              step={0.1}
-              onChange={(v) =>
-                onChange({ minHoldSeconds: Number(v.toFixed(1)) })
-              }
-            />
-            <SliderField
-              label="Smoothing"
-              valueDisplay={`${filters.sigmaUnits}u`}
-              value={filters.sigmaUnits}
-              min={25}
-              max={90}
-              step={5}
-              onChange={(v) => onChange({ sigmaUnits: v })}
-            />
-            <SliderField
-              label="Min Duels"
-              valueDisplay={`${filters.minDuels}`}
-              value={filters.minDuels}
-              min={2}
-              max={20}
-              step={1}
-              onChange={(v) => onChange({ minDuels: v })}
-            />
+            {!IS_STATIC && (
+              <>
+                <SliderField
+                  label="ADAD Hold Radius"
+                  valueDisplay={`${filters.maxHoldRadius}u`}
+                  value={filters.maxHoldRadius}
+                  min={30}
+                  max={140}
+                  step={5}
+                  onChange={(v) => onChange({ maxHoldRadius: v })}
+                />
+                <SliderField
+                  label="Min Hold Time"
+                  valueDisplay={`${filters.minHoldSeconds.toFixed(1)}s`}
+                  value={filters.minHoldSeconds}
+                  min={0.5}
+                  max={4.0}
+                  step={0.1}
+                  onChange={(v) =>
+                    onChange({ minHoldSeconds: Number(v.toFixed(1)) })
+                  }
+                />
+                <SliderField
+                  label="Smoothing"
+                  valueDisplay={`${filters.sigmaUnits}u`}
+                  value={filters.sigmaUnits}
+                  min={25}
+                  max={90}
+                  step={5}
+                  onChange={(v) => onChange({ sigmaUnits: v })}
+                />
+                <SliderField
+                  label="Min Duels"
+                  valueDisplay={`${filters.minDuels}`}
+                  value={filters.minDuels}
+                  min={2}
+                  max={20}
+                  step={1}
+                  onChange={(v) => onChange({ minDuels: v })}
+                />
+              </>
+            )}
             <SliderField
               label="Overlay Opacity"
               valueDisplay={`${Math.round(filters.overlayOpacity * 100)}%`}
