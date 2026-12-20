@@ -1,0 +1,14 @@
+﻿.venv/
+node_modules/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/raw_demos/
+data/parsed/
+data/cache/
+frontend/dist/
+*.dem
+*.rar
+*.zip
+*.parquet
+.DS_Store

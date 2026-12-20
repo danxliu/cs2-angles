@@ -1,0 +1,135 @@
+{
+  "de_mirage": {
+    "name": "de_mirage",
+    "display_name": "Mirage",
+    "pos_x": -3230.0,
+    "pos_y": 1713.0,
+    "scale": 5.0,
+    "size": 1024,
+    "image": "/maps/de_mirage_bw.png",
+    "layers": [
+      {
+        "id": "upper",
+        "label": "Main",
+        "image": "/maps/de_mirage_bw.png",
+        "z_min": null,
+        "z_max": null
+      }
+    ]
+  },
+  "de_dust2": {
+    "name": "de_dust2",
+    "display_name": "Dust II",
+    "pos_x": -2476.0,
+    "pos_y": 3239.0,
+    "scale": 4.4,
+    "size": 1024,
+    "image": "/maps/de_dust2_bw.png",
+    "layers": [
+      {
+        "id": "upper",
+        "label": "Main",
+        "image": "/maps/de_dust2_bw.png",
+        "z_min": null,
+        "z_max": null
+      }
+    ]
+  },
+  "de_inferno": {
+    "name": "de_inferno",
+    "display_name": "Inferno",
+    "pos_x": -2087.0,
+    "pos_y": 3870.0,
+    "scale": 4.9,
+    "size": 1024,
+    "image": "/maps/de_inferno_bw.png",
+    "layers": [
+      {
+        "id": "upper",
+        "label": "Main",
+        "image": "/maps/de_inferno_bw.png",
+        "z_min": null,
+        "z_max": null
+      }
+    ]
+  },
+  "de_nuke": {
+    "name": "de_nuke",
+    "display_name": "Nuke",
+    "pos_x": -3453.0,
+    "pos_y": 2887.0,
+    "scale": 7.0,
+    "size": 1024,
+    "image": "/maps/de_nuke_bw.png",
+    "layers": [
+      {
+        "id": "upper",
+        "label": "Upper",
+        "image": "/maps/de_nuke_bw.png",
+        "z_min": -495.0,
+        "z_max": null
+      },
+      {
+        "id": "lower",
+        "label": "Lower",
+        "image": "/maps/de_nuke_lower_bw.png",
+        "z_min": null,
+        "z_max": -495.0
+      }
+    ]
+  },
+  "de_ancient": {
+    "name": "de_ancient",
+    "display_name": "Ancient",
+    "pos_x": -2953.0,
+    "pos_y": 2164.0,
+    "scale": 5.0,
+    "size": 1024,
+    "image": "/maps/de_ancient_bw.png",
+    "layers": [
+      {
+        "id": "upper",
+        "label": "Main",
+        "image": "/maps/de_ancient_bw.png",
+        "z_min": null,
+        "z_max": null
+      }
+    ]
+  },
+  "de_anubis": {
+    "name": "de_anubis",
+    "display_name": "Anubis",
+    "pos_x": -2796.0,
+    "pos_y": 3328.0,
+    "scale": 5.22,
+    "size": 1024,
+    "image": "/maps/de_anubis_bw.png",
+    "layers": [
+      {
+        "id": "upper",
+        "label": "Main",
+        "image": "/maps/de_anubis_bw.png",
+        "z_min": null,
+        "z_max": null
+      }
+    ]
+  },
+  "de_cache": {
+    "name": "de_cache",
+    "display_name": "Cache",
+    "pos_x": -2000.0,
+    "pos_y": 3250.0,
+    "scale": 5.5,
+    "size": 1024,
+    "image": "/maps/de_cache_bw.png",
+    "layers": [
+      {
+        "id": "upper",
+        "label": "Main",
+        "image": "/maps/de_cache_bw.png",
+        "z_min": null,
+        "z_max": null
+      }
+    ]
+  }
+}
