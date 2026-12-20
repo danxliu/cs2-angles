@@ -65,16 +65,16 @@ export function DuelPanel({
       aria-label="Angle duel breakdown"
       data-no-pan="true"
       data-no-zoom="true"
-      className="absolute top-0 right-0 bottom-0 z-30 flex w-[340px] max-w-full flex-col border-l border-zinc-800 bg-zinc-950/95 backdrop-blur-md"
+      className="absolute inset-x-0 bottom-0 top-auto z-30 flex max-h-[38dvh] w-full flex-col border-t border-zinc-800 bg-zinc-950/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md sm:inset-x-auto sm:top-0 sm:right-0 sm:bottom-0 sm:max-h-none sm:w-[340px] sm:border-t-0 sm:border-l sm:pb-0"
     >
       {/* Header */}
-      <div className="shrink-0 space-y-3 border-b border-zinc-800 px-4 py-3">
+      <div className="shrink-0 space-y-1.5 border-b border-zinc-800 px-3 py-2 sm:space-y-3 sm:px-4 sm:py-3">
         <div className="flex items-start justify-between gap-2">
-          <div>
+          <div className="flex items-baseline gap-2 sm:block">
             <h2 className="text-sm font-semibold text-zinc-50 tabular-nums">
               Angle #{position.rank}
             </h2>
-            <p className="mt-0.5 text-xs text-zinc-400 tabular-nums">
+            <p className="text-xs text-zinc-400 tabular-nums sm:mt-0.5">
               {position.duels} duels · {sideSummary}
             </p>
           </div>
@@ -90,7 +90,7 @@ export function DuelPanel({
         </div>
 
         {/* 3-column metrics strip */}
-        <div className="grid grid-cols-3 divide-x divide-zinc-800 border-y border-zinc-800/80 py-2 text-center tabular-nums">
+        <div className="grid grid-cols-3 divide-x divide-zinc-800 border-y border-zinc-800/80 py-1.5 text-center tabular-nums sm:py-2">
           <div className="px-1">
             <div className="text-[11px] text-zinc-400">Win %</div>
             <div className={cn('mt-0.5 text-sm font-semibold', wrTextClass(position.win_rate))}>
@@ -120,7 +120,7 @@ export function DuelPanel({
       </div>
 
       {/* Stepper row */}
-      <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 bg-[#111113] px-3 py-2">
+      <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 bg-[#111113] px-3 py-1.5 sm:py-2">
         <Button
           variant="outline"
           size="sm"
