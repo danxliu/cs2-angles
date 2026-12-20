@@ -345,7 +345,7 @@ export function AngleVisualizer() {
   }, [mapsError]);
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#09090b] text-zinc-50">
+    <div className="flex h-dvh w-full flex-col overflow-hidden bg-[#09090b] text-zinc-50">
       <MapHeader
         maps={maps}
         selectedMap={selectedMap}

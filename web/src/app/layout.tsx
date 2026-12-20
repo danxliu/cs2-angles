@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
 
@@ -13,6 +13,12 @@ export const metadata: Metadata = {
   description: "CS2 pro match angle-holding analytics",
 };
 
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+};
+
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -20,7 +26,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className={`${inter.variable} dark h-full antialiased`}>
-      <body className="h-full overflow-hidden bg-[#09090b] font-sans text-zinc-50 selection:bg-zinc-700 selection:text-zinc-50">
+      <body className="h-dvh overflow-hidden overscroll-none bg-[#09090b] font-sans text-zinc-50 selection:bg-zinc-700 selection:text-zinc-50">
         {children}
       </body>
     </html>

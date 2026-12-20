@@ -30,11 +30,11 @@ export function MapLegend({ metric, heatmap, xMode }: MapLegendProps) {
     <div
       data-no-pan="true"
       data-no-zoom="true"
-      className="pointer-events-auto absolute bottom-4 left-4 z-20 flex flex-col gap-2 rounded-md border border-zinc-800/80 bg-zinc-950/85 px-3 py-2 text-[11px] text-zinc-400 backdrop-blur-sm"
+      className="pointer-events-auto absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 z-20 flex max-w-[calc(100%-4.5rem)] flex-col gap-1.5 rounded-md border border-zinc-800/80 bg-zinc-950/85 px-2.5 py-2 text-[11px] text-zinc-400 backdrop-blur-sm sm:bottom-4 sm:left-4 sm:max-w-none sm:gap-2 sm:px-3"
     >
-      <div className="flex items-center gap-3">
-        <span className="w-16 shrink-0 font-medium text-zinc-300">{title}</span>
-        <div className="w-36 space-y-1">
+      <div className="flex items-center gap-2.5 sm:gap-3">
+        <span className="w-14 shrink-0 font-medium text-zinc-300 sm:w-16">{title}</span>
+        <div className="w-28 space-y-1 sm:w-36">
           <div className="h-1.5 w-full rounded-sm" style={{ background: gradient }} />
           <div className="flex items-center justify-between text-[10px] text-zinc-400 tabular-nums">
             {stops.map((s) => (
@@ -44,8 +44,8 @@ export function MapLegend({ metric, heatmap, xMode }: MapLegendProps) {
         </div>
       </div>
 
-      <div className="flex items-center justify-between gap-3 border-t border-zinc-800/80 pt-1.5 text-[10px] text-zinc-400">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-zinc-800/80 pt-1.5 text-[10px] text-zinc-400">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 sm:gap-x-3">
           <span className="inline-flex items-center gap-1">
             <span className="h-2 w-2 rounded-full bg-green-500" />
             Holder

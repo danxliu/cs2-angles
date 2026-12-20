@@ -169,6 +169,21 @@ export function MapViewport({
     resetTimer: null,
   });
 
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{
+    active: boolean;
+    startDist: number;
+    startMidSvgX: number;
+    startMidSvgY: number;
+    startVb: ViewBoxState;
+  }>({
+    active: false,
+    startDist: 0,
+    startMidSvgX: 0,
+    startMidSvgY: 0,
+    startVb: INITIAL_VB,
+  });
+
   useEffect(() => {
     return () => {
       if (dragRef.current.resetTimer !== null) {
@@ -242,41 +257,122 @@ export function MapViewport({
       );
     };
 
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, []);
-
-  const handlePointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    const target = e.target as HTMLElement;
-    if (target.closest('button') || target.closest('[data-no-pan]')) return;
-
-    if (dragRef.current.resetTimer !== null) {
-      window.clearTimeout(dragRef.current.resetTimer);
-      dragRef.current.resetTimer = null;
-    }
-
-    const cur = vbRef.current;
-    dragRef.current = {
-      active: true,
-      moved: false,
-      startX: e.clientX,
-      startY: e.clientY,
-      originX: cur.x,
-      originY: cur.y,
-      resetTimer: null,
+    const preventGesture = (e: Event) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-no-zoom]')) return;
+      e.preventDefault();
     };
-    setIsDragging(true);
-    e.currentTarget.setPointerCapture(e.pointerId);
+
+    const preventMultiTouch = (e: TouchEvent) => {
+      if (e.touches.length < 2) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-no-zoom]')) return;
+      e.preventDefault();
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('touchmove', preventMultiTouch, { passive: false });
+    el.addEventListener('gesturestart', preventGesture, { passive: false });
+    el.addEventListener('gesturechange', preventGesture, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchmove', preventMultiTouch);
+      el.removeEventListener('gesturestart', preventGesture);
+      el.removeEventListener('gesturechange', preventGesture);
+    };
   }, []);
+
+  const beginPinch = useCallback(() => {
+    const el = containerRef.current;
+    if (!el || activePointersRef.current.size < 2) return;
+    const pts = Array.from(activePointersRef.current.values());
+    const p1 = pts[0];
+    const p2 = pts[1];
+    const dist = Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+    const midX = (p1.x + p2.x) / 2;
+    const midY = (p1.y + p2.y) / 2;
+    const rect = el.getBoundingClientRect();
+    const fittedPx = Math.max(1, Math.min(rect.width, rect.height));
+    const cur = vbRef.current;
+    const unitsPerPx = cur.w / fittedPx;
+    pinchRef.current = {
+      active: true,
+      startDist: dist,
+      startMidSvgX: cur.x + cur.w / 2 + (midX - (rect.left + rect.width / 2)) * unitsPerPx,
+      startMidSvgY: cur.y + cur.h / 2 + (midY - (rect.top + rect.height / 2)) * unitsPerPx,
+      startVb: cur,
+    };
+    dragRef.current.active = false;
+    dragRef.current.moved = true;
+    setIsDragging(true);
+  }, []);
+
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      const target = e.target as HTMLElement;
+      if (target.closest('button') || target.closest('[data-no-pan]')) return;
+
+      if (dragRef.current.resetTimer !== null) {
+        window.clearTimeout(dragRef.current.resetTimer);
+        dragRef.current.resetTimer = null;
+      }
+
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      e.currentTarget.setPointerCapture(e.pointerId);
+
+      if (activePointersRef.current.size >= 2) {
+        beginPinch();
+        return;
+      }
+
+      const cur = vbRef.current;
+      dragRef.current = {
+        active: true,
+        moved: false,
+        startX: e.clientX,
+        startY: e.clientY,
+        originX: cur.x,
+        originY: cur.y,
+        resetTimer: null,
+      };
+      setIsDragging(true);
+    },
+    [beginPinch]
+  );
 
   const handlePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     const el = containerRef.current;
-    if (el) {
+    if (el && e.pointerType === 'mouse') {
       const rect = el.getBoundingClientRect();
       setPointerPos({ x: e.clientX - rect.left, y: e.clientY - rect.top });
     }
-    if (!dragRef.current.active || !el) return;
+    if (!el) return;
+
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (activePointersRef.current.size >= 2 && pinchRef.current.active) {
+      const pts = Array.from(activePointersRef.current.values());
+      const p1 = pts[0];
+      const p2 = pts[1];
+      const dist = Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      const midX = (p1.x + p2.x) / 2;
+      const midY = (p1.y + p2.y) / 2;
+      const rect = el.getBoundingClientRect();
+      const fittedPx = Math.max(1, Math.min(rect.width, rect.height));
+      const { startDist, startMidSvgX, startMidSvgY, startVb } = pinchRef.current;
+      const factor = dist / startDist;
+      const nextW = Math.max(MIN_VB, Math.min(MAX_VB, startVb.w / factor));
+      const unitsPerPx = nextW / fittedPx;
+      const nextX = startMidSvgX - nextW / 2 - (midX - (rect.left + rect.width / 2)) * unitsPerPx;
+      const nextY = startMidSvgY - nextW / 2 - (midY - (rect.top + rect.height / 2)) * unitsPerPx;
+      setVb(clampViewBox({ x: nextX, y: nextY, w: nextW, h: nextW }));
+      return;
+    }
+
+    if (!dragRef.current.active) return;
 
     const dx = e.clientX - dragRef.current.startX;
     const dy = e.clientY - dragRef.current.startY;
@@ -298,20 +394,42 @@ export function MapViewport({
   }, []);
 
   const handlePointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragRef.current.active) {
-      dragRef.current.active = false;
-      setIsDragging(false);
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-      if (dragRef.current.moved) {
-        if (dragRef.current.resetTimer !== null) {
-          window.clearTimeout(dragRef.current.resetTimer);
+    activePointersRef.current.delete(e.pointerId);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+
+    if (pinchRef.current.active && activePointersRef.current.size === 1) {
+      // Smoothly transition remaining finger to single-finger pan without jumping
+      const [remaining] = Array.from(activePointersRef.current.values());
+      const cur = vbRef.current;
+      pinchRef.current.active = false;
+      dragRef.current = {
+        active: true,
+        moved: true,
+        startX: remaining.x,
+        startY: remaining.y,
+        originX: cur.x,
+        originY: cur.y,
+        resetTimer: null,
+      };
+      return;
+    }
+
+    if (activePointersRef.current.size === 0) {
+      pinchRef.current.active = false;
+      if (dragRef.current.active || dragRef.current.moved) {
+        dragRef.current.active = false;
+        setIsDragging(false);
+        if (dragRef.current.moved) {
+          if (dragRef.current.resetTimer !== null) {
+            window.clearTimeout(dragRef.current.resetTimer);
+          }
+          dragRef.current.resetTimer = window.setTimeout(() => {
+            dragRef.current.moved = false;
+            dragRef.current.resetTimer = null;
+          }, 0);
         }
-        dragRef.current.resetTimer = window.setTimeout(() => {
-          dragRef.current.moved = false;
-          dragRef.current.resetTimer = null;
-        }, 0);
       }
     }
   }, []);
@@ -424,7 +542,7 @@ export function MapViewport({
         resetView();
       }}
       className={cn(
-        'relative flex-1 overflow-hidden bg-[#09090b] select-none',
+        'relative flex-1 touch-none overflow-hidden bg-[#09090b] select-none',
         isDragging ? 'cursor-grabbing' : 'cursor-grab'
       )}
     >
@@ -766,8 +884,8 @@ export function MapViewport({
         data-no-pan="true"
         data-no-zoom="true"
         className={cn(
-          'absolute bottom-4 z-20 flex flex-col items-center gap-1 rounded-md border border-zinc-800/80 bg-zinc-950/85 p-1 backdrop-blur-sm transition-[right] duration-150',
-          selectedPosition ? 'right-[356px]' : 'right-4'
+          'absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-20 flex flex-col items-center gap-1 rounded-md border border-zinc-800/80 bg-zinc-950/85 p-1 backdrop-blur-sm transition-[right] duration-150 sm:bottom-4',
+          selectedPosition ? 'right-3 sm:right-[356px]' : 'right-3 sm:right-4'
         )}
       >
         <Button
