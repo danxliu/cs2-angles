@@ -7,6 +7,8 @@ data/raw_demos/
 data/parsed/
 data/cache/
 frontend/dist/
+.next/
+*.tsbuildinfo
 *.dem
 *.rar
 *.zip
