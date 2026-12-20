@@ -227,8 +227,8 @@ export function Toolbar({
               label="ADAD Hold Radius"
               valueDisplay={`${filters.maxHoldRadius}u`}
               value={filters.maxHoldRadius}
-              min={60}
-              max={180}
+              min={30}
+              max={140}
               step={5}
               onChange={(v) => onChange({ maxHoldRadius: v })}
             />

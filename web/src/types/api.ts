@@ -136,7 +136,7 @@ export const DEFAULT_FILTERS: FilterState = {
   topN: 20,
   minDuels: 6,
   sigmaUnits: 60,
-  maxHoldRadius: 120,
+  maxHoldRadius: 65,
   minHoldSeconds: 2.0,
   overlayOpacity: 0.72,
   showAllDuelLines: false,

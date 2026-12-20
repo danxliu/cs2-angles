@@ -547,6 +547,8 @@ def _project_duel_observations(
                     "enemy_name": vic_name,
                     "holder_px": round(float(h_px), 2),
                     "holder_py": round(float(h_py), 2),
+                    "holder_world_x": att_x,
+                    "holder_world_y": att_y,
                     "enemy_px": round(float(e_px), 2),
                     "enemy_py": round(float(e_py), 2),
                     "holder_yaw": round(att_yaw, 1),
@@ -603,6 +605,8 @@ def _project_duel_observations(
                     "enemy_name": att_name,
                     "holder_px": round(float(h_px), 2),
                     "holder_py": round(float(h_py), 2),
+                    "holder_world_x": vic_x,
+                    "holder_world_y": vic_y,
                     "enemy_px": round(float(e_px), 2),
                     "enemy_py": round(float(e_py), 2),
                     "holder_yaw": round(vic_yaw, 1),
@@ -737,10 +741,16 @@ def cluster_positions(
     sep_deg = float(filters.sightline_sep_deg)
     separate = bool(filters.separate_sightlines)
 
-    px = holder_df["anchor_px"].to_numpy(dtype=np.float64)
-    py = holder_df["anchor_py"].to_numpy(dtype=np.float64)
-    wx = holder_df["anchor_world_x"].to_numpy(dtype=np.float64)
-    wy = holder_df["anchor_world_y"].to_numpy(dtype=np.float64)
+    # Cluster on actual duel-moment holder position (not stale pre-kill anchor)
+    # so every duel dot sits physically inside its angle circle, never across a wall.
+    pos_x_col = "holder_px" if "holder_px" in holder_df.columns else "anchor_px"
+    pos_y_col = "holder_py" if "holder_py" in holder_df.columns else "anchor_py"
+    world_x_col = "holder_world_x" if "holder_world_x" in holder_df.columns else "anchor_world_x"
+    world_y_col = "holder_world_y" if "holder_world_y" in holder_df.columns else "anchor_world_y"
+    px = holder_df[pos_x_col].to_numpy(dtype=np.float64)
+    py = holder_df[pos_y_col].to_numpy(dtype=np.float64)
+    wx = holder_df[world_x_col].to_numpy(dtype=np.float64)
+    wy = holder_df[world_y_col].to_numpy(dtype=np.float64)
     yaw_col = "duel_yaw" if "duel_yaw" in holder_df.columns else "anchor_yaw"
     yaw = holder_df[yaw_col].to_numpy(dtype=np.float64)
     n = len(holder_df)
@@ -877,13 +887,14 @@ def cluster_positions(
         if members.size == 0:
             continue
 
-        # Prune any duel_yaw outliers (> 50 deg from circular mean dominant_yaw)
+        # Prune any duel_yaw outliers beyond max_dev_deg from circular mean dominant_yaw
         # back into the unassigned pool so opposite/off-angle duels form their own cluster.
+        max_dev_deg = max(35.0, sep_deg + 5.0)
         if separate and members.size > 1:
             for _ in range(max(6, int(members.size))):
                 dom_yaw = circular_mean_deg(yaw[members])
                 diffs = _angular_diff_array(dom_yaw, yaw[members])
-                keep = diffs <= 50.0
+                keep = diffs <= max_dev_deg
                 if np.all(keep):
                     break
                 if not np.any(keep):
@@ -1053,17 +1064,19 @@ def analyze_map(
     t_grid = _splat_grid(t_px, t_py, tdt, grid_size, overview.size)
 
     if not holder_df.empty:
+        hm_x_col = "holder_px" if "holder_px" in holder_df.columns else "anchor_px"
+        hm_y_col = "holder_py" if "holder_py" in holder_df.columns else "anchor_py"
         won_mask = holder_df["holder_won"].to_numpy(dtype=bool)
         if np.any(won_mask):
-            w_px = holder_df.loc[won_mask, "anchor_px"].to_numpy(dtype=np.float64)
-            w_py = holder_df.loc[won_mask, "anchor_py"].to_numpy(dtype=np.float64)
+            w_px = holder_df.loc[won_mask, hm_x_col].to_numpy(dtype=np.float64)
+            w_py = holder_df.loc[won_mask, hm_y_col].to_numpy(dtype=np.float64)
             k_grid = _splat_grid(
                 w_px, w_py, np.ones_like(w_px), grid_size, overview.size
             )
         lost_mask = ~won_mask
         if np.any(lost_mask):
-            l_px = holder_df.loc[lost_mask, "anchor_px"].to_numpy(dtype=np.float64)
-            l_py = holder_df.loc[lost_mask, "anchor_py"].to_numpy(dtype=np.float64)
+            l_px = holder_df.loc[lost_mask, hm_x_col].to_numpy(dtype=np.float64)
+            l_py = holder_df.loc[lost_mask, hm_y_col].to_numpy(dtype=np.float64)
             d_grid = _splat_grid(
                 l_px, l_py, np.ones_like(l_px), grid_size, overview.size
             )
