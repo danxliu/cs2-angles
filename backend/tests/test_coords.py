@@ -10,7 +10,7 @@ from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BACKEND_DIR = REPO_ROOT / "backend"
-MAPS_DIR = REPO_ROOT / "frontend" / "public" / "maps"
+MAPS_DIR = REPO_ROOT / "web" / "public" / "maps"
 
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
@@ -99,9 +99,17 @@ def test_active_duty_maps_and_images_present(maps_meta):
 
         for layer in ov.layers:
             img_path = MAPS_DIR / Path(layer.image).name
-            assert img_path.exists(), f"Missing map PNG: {img_path}"
-            with Image.open(img_path) as im:
-                assert im.size == (1024, 1024), f"Unexpected size for {img_path}: {im.size}"
+            assert img_path.exists(), f"Missing map asset: {img_path}"
+            if img_path.suffix.lower() == ".svg":
+                svg_text = img_path.read_text(encoding="utf-8")
+                assert 'viewBox="0 0 1024 1024"' in svg_text, (
+                    f"Unexpected viewBox in {img_path}"
+                )
+            else:
+                with Image.open(img_path) as im:
+                    assert im.size in {(1024, 1024), (2048, 2048)}, (
+                        f"Unexpected size for {img_path}: {im.size}"
+                    )
 
 
 def test_world_to_radar_formula_and_roundtrip(maps_meta):
@@ -160,10 +168,18 @@ def test_single_layer_maps_always_upper(maps_meta):
 def test_known_landmarks_inside_radar_bounds(maps_meta):
     import numpy as np
 
-    bg = np.array([15, 23, 42], dtype=np.int16)
+    bg = np.array([9, 9, 11], dtype=np.int16)
     for map_name, landmarks in KNOWN_LANDMARKS.items():
         ov = maps_meta[map_name]
-        img = np.asarray(Image.open(MAPS_DIR / Path(ov.image).name), dtype=np.int16)
+        png_fallback = MAPS_DIR / f"{map_name}_bw.png"
+        img_path = MAPS_DIR / Path(ov.image).name
+        if img_path.suffix.lower() == ".svg" and png_fallback.exists():
+            img = np.asarray(Image.open(png_fallback), dtype=np.int16)
+        elif img_path.suffix.lower() != ".svg":
+            img = np.asarray(Image.open(img_path), dtype=np.int16)
+        else:
+            img = None
+        scale_factor = (img.shape[0] / float(ov.size)) if img is not None else 1.0
         for landmark_name, (wx, wy) in landmarks.items():
             px, py = world_to_radar(wx, wy, ov)
             assert 100.0 <= px <= 924.0, (
@@ -172,10 +188,13 @@ def test_known_landmarks_inside_radar_bounds(maps_meta):
             assert 100.0 <= py <= 924.0, (
                 f"{map_name}.{landmark_name} py={py:.1f} out of [100, 924]"
             )
-            dist_from_bg = int(np.abs(img[int(round(py)), int(round(px))] - bg).sum())
-            assert dist_from_bg > 15, (
-                f"{map_name}.{landmark_name} landed on empty background at ({px:.1f}, {py:.1f})"
-            )
+            if img is not None:
+                sx = min(img.shape[1] - 1, max(0, int(round(px * scale_factor))))
+                sy = min(img.shape[0] - 1, max(0, int(round(py * scale_factor))))
+                dist_from_bg = int(np.abs(img[sy, sx] - bg).sum())
+                assert dist_from_bg > 15, (
+                    f"{map_name}.{landmark_name} landed on empty background at ({px:.1f}, {py:.1f})"
+                )
 
 
 def test_landmark_orientations_not_inverted(maps_meta):

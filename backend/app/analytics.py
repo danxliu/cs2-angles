@@ -29,7 +29,7 @@ from app.config import (
     SMOOTHING_PRIOR_KD,
 )
 from app.coords import MapOverview, units_to_radar_px, world_to_radar
-from app.hold_detector import angular_diff_deg, circular_mean_deg
+from app.hold_detector import angular_diff_deg, circular_mean_deg, normalize_angle_deg
 
 
 @dataclass(frozen=True)
@@ -38,8 +38,8 @@ class AnalysisFilters:
 
     layer: str | None = None
     side: str = "all"  # all | CT | T
-    metric: str = "kd"  # kd | kda | win_rate | held
-    rank_by: str = "volume"  # volume | kd | kda | held
+    metric: str = "win_rate"  # win_rate | kda | held | kd
+    rank_by: str = "win_rate"  # win_rate | kda | held | kd | volume
     phase: str = "all"  # all | pre_plant | post_plant
     weapon_class: str = "all"  # all | rifle | sniper | smg | pistol | heavy
     exclude_flashed: bool = False
@@ -198,10 +198,24 @@ _SEQUENTIAL_STOPS: list[tuple[float, tuple[int, int, int]]] = [
 ]
 
 
+def _smoothstep(
+    x: np.ndarray, edge0: float = 0.015, edge1: float = 1.0
+) -> np.ndarray:
+    """Cubic Hermite smoothstep in [0, 1] for banding-free alpha fadeouts."""
+    u = np.clip((x - edge0) / max(edge1 - edge0, 1e-6), 0.0, 1.0)
+    return u * u * (3.0 - 2.0 * u)
+
+
 def _encode_rgba_png_data_url(rgba: np.ndarray) -> str:
-    img = Image.fromarray(rgba, mode="RGBA")
+    clean = rgba
+    if clean.shape[2] == 4:
+        zero_mask = clean[:, :, 3] == 0
+        if np.any(zero_mask):
+            clean = clean.copy()
+            clean[zero_mask, :3] = 0
+    img = Image.fromarray(clean, mode="RGBA")
     buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=True)
+    img.save(buf, format="PNG", compress_level=1)
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     return f"data:image/png;base64,{b64}"
 
@@ -234,16 +248,18 @@ def _splat_grid(
     overview_size: int,
 ) -> np.ndarray:
     """Accumulate weighted points onto a (grid_size, grid_size) [row=py, col=px] grid."""
-    grid = np.zeros((grid_size, grid_size), dtype=np.float64)
     if px.size == 0:
-        return grid
+        return np.zeros((grid_size, grid_size), dtype=np.float64)
     scale = grid_size / float(overview_size)
     gx = np.floor(px * scale).astype(np.int64)
     gy = np.floor(py * scale).astype(np.int64)
     valid = (gx >= 0) & (gx < grid_size) & (gy >= 0) & (gy < grid_size)
-    if np.any(valid):
-        np.add.at(grid, (gy[valid], gx[valid]), weights[valid])
-    return grid
+    if not np.any(valid):
+        return np.zeros((grid_size, grid_size), dtype=np.float64)
+    flat = gy[valid] * grid_size + gx[valid]
+    return np.bincount(flat, weights=weights[valid], minlength=grid_size * grid_size).reshape(
+        (grid_size, grid_size)
+    )
 
 
 def render_heatmap(
@@ -266,15 +282,22 @@ def render_heatmap(
     # Scale cell densities by Gaussian kernel area (2*pi*sigma^2) to recover
     # local neighborhood duel counts so Bayesian alpha / conf_ref apply cleanly.
     kernel_area = 2.0 * math.pi * sigma_cells * sigma_cells
-    k_s = gaussian_filter(k_grid, sigma=sigma_cells, mode="constant", cval=0.0) * kernel_area
-    d_s = gaussian_filter(d_grid, sigma=sigma_cells, mode="constant", cval=0.0) * kernel_area
-    a_s = gaussian_filter(a_grid, sigma=sigma_cells, mode="constant", cval=0.0) * kernel_area
-    t_s = gaussian_filter(t_grid, sigma=sigma_cells, mode="constant", cval=0.0)
-
-    max_held_s = float(np.max(t_s)) if t_s.size else 0.0
     norm_metric = metric.lower()
     if norm_metric not in {"kd", "kda", "win_rate", "held"}:
         norm_metric = "kd"
+
+    t_s = gaussian_filter(t_grid.astype(np.float32, copy=False), sigma=sigma_cells, mode="constant", cval=0.0)
+    max_held_s = float(np.max(t_s)) if t_s.size else 0.0
+    if norm_metric != "held":
+        k_s = gaussian_filter(k_grid.astype(np.float32, copy=False), sigma=sigma_cells, mode="constant", cval=0.0) * kernel_area
+        d_s = gaussian_filter(d_grid.astype(np.float32, copy=False), sigma=sigma_cells, mode="constant", cval=0.0) * kernel_area
+        a_s = (
+            gaussian_filter(a_grid.astype(np.float32, copy=False), sigma=sigma_cells, mode="constant", cval=0.0) * kernel_area
+            if norm_metric == "kda"
+            else None
+        )
+    else:
+        k_s = d_s = a_s = None
 
     rgba = np.zeros((grid_size, grid_size, 4), dtype=np.uint8)
 
@@ -286,7 +309,7 @@ def render_heatmap(
         ref = max(ref, 1e-4)
         norm = np.clip(t_s / ref, 0.0, 1.0)
         rgb = _interpolate_rgb(norm, _SEQUENTIAL_STOPS)
-        alpha_f = np.where(norm > 0.025, np.power(norm, 0.65), 0.0)
+        alpha_f = _smoothstep(np.power(norm, 0.75))
         rgba[:, :, :3] = rgb
         rgba[:, :, 3] = np.clip(alpha_f * 224.0, 0, 224).astype(np.uint8)
         return {
@@ -329,7 +352,7 @@ def render_heatmap(
         max_val = round(float(np.max(values[density > eff_conf_ref * 0.1])), 2) if np.any(density > eff_conf_ref * 0.1) else 3.0
 
     rgb = _interpolate_rgb(t, _DIVERGING_STOPS)
-    alpha_f = np.where(confidence > 0.025, confidence, 0.0)
+    alpha_f = _smoothstep(confidence)
     rgba[:, :, :3] = rgb
     rgba[:, :, 3] = np.clip(alpha_f * 224.0, 0, 224).astype(np.uint8)
 
@@ -371,32 +394,123 @@ def _project_duel_observations(
     holder_rows: list[dict[str, Any]] = []
     assist_rows: list[dict[str, Any]] = []
 
-    for row in df.to_dict(orient="records"):
-        kill_id = str(row.get("kill_id", ""))
-        weapon = canonicalize_weapon(str(row.get("weapon", "unknown")))
-        weapon_class = str(row.get("weapon_class", "unknown"))
-        headshot = bool(row.get("headshot", False))
-        throughsmoke = bool(row.get("throughsmoke", False))
-        wallbang = bool(row.get("penetrated", False))
-        attackerblind = bool(row.get("attackerblind", False))
-        round_num = int(row.get("round_num", 0))
-        phase = str(row.get("phase", "pre_plant"))
-        match_label = str(row.get("match_label", ""))
-        match_date = str(row.get("match_date", ""))
+    def _col(name: str, default: Any) -> list[Any]:
+        if name in df.columns:
+            return df[name].tolist()
+        return [default] * len(df)
 
-        att_x = float(row["attacker_X"])
-        att_y = float(row["attacker_Y"])
-        att_z = float(row.get("attacker_Z", 0.0))
-        att_yaw = float(row.get("attacker_yaw", 0.0))
-        att_team = str(row.get("attacker_team", ""))
-        att_name = str(row.get("attacker_name", "Unknown"))
+    for (
+        kill_id_v,
+        weapon_v,
+        weapon_class_v,
+        headshot_v,
+        throughsmoke_v,
+        penetrated_v,
+        attackerblind_v,
+        round_num_v,
+        phase_v,
+        match_label_v,
+        match_date_v,
+        att_x_v,
+        att_y_v,
+        att_z_v,
+        att_yaw_v,
+        att_team_v,
+        att_name_v,
+        vic_x_v,
+        vic_y_v,
+        vic_z_v,
+        vic_yaw_v,
+        vic_team_v,
+        vic_name_v,
+        is_att_hold_v,
+        att_hold_s_v,
+        att_layer_v,
+        att_ax_v,
+        att_ay_v,
+        att_ayaw_v,
+        is_vic_hold_v,
+        vic_hold_s_v,
+        vic_layer_v,
+        vic_ax_v,
+        vic_ay_v,
+        vic_ayaw_v,
+        is_ass_hold_v,
+        ass_hold_s_v,
+        ass_layer_v,
+        ass_team_v,
+        ass_ax_v,
+        ass_ay_v,
+        ass_ayaw_v,
+    ) in zip(
+        _col("kill_id", ""),
+        _col("weapon", "unknown"),
+        _col("weapon_class", "unknown"),
+        _col("headshot", False),
+        _col("throughsmoke", False),
+        _col("penetrated", False),
+        _col("attackerblind", False),
+        _col("round_num", 0),
+        _col("phase", "pre_plant"),
+        _col("match_label", ""),
+        _col("match_date", ""),
+        _col("attacker_X", 0.0),
+        _col("attacker_Y", 0.0),
+        _col("attacker_Z", 0.0),
+        _col("attacker_yaw", 0.0),
+        _col("attacker_team", ""),
+        _col("attacker_name", "Unknown"),
+        _col("user_X", 0.0),
+        _col("user_Y", 0.0),
+        _col("user_Z", 0.0),
+        _col("user_yaw", 0.0),
+        _col("user_team", ""),
+        _col("user_name", "Unknown"),
+        _col("is_attacker_holding", False),
+        _col("attacker_hold_duration_s", 0.0),
+        _col("attacker_layer", layer),
+        _col("attacker_anchor_X", math.nan),
+        _col("attacker_anchor_Y", math.nan),
+        _col("attacker_anchor_yaw", math.nan),
+        _col("is_victim_holding", False),
+        _col("victim_hold_duration_s", 0.0),
+        _col("victim_layer", layer),
+        _col("victim_anchor_X", math.nan),
+        _col("victim_anchor_Y", math.nan),
+        _col("victim_anchor_yaw", math.nan),
+        _col("is_assister_holding", False),
+        _col("assister_hold_duration_s", 0.0),
+        _col("assister_layer", layer),
+        _col("assister_team", ""),
+        _col("assister_anchor_X", math.nan),
+        _col("assister_anchor_Y", math.nan),
+        _col("assister_anchor_yaw", 0.0),
+    ):
+        kill_id = str(kill_id_v)
+        weapon = canonicalize_weapon(str(weapon_v))
+        weapon_class = str(weapon_class_v)
+        headshot = bool(headshot_v)
+        throughsmoke = bool(throughsmoke_v)
+        wallbang = bool(penetrated_v)
+        attackerblind = bool(attackerblind_v)
+        round_num = int(round_num_v)
+        phase = str(phase_v)
+        match_label = str(match_label_v)
+        match_date = str(match_date_v)
 
-        vic_x = float(row["user_X"])
-        vic_y = float(row["user_Y"])
-        vic_z = float(row.get("user_Z", 0.0))
-        vic_yaw = float(row.get("user_yaw", 0.0))
-        vic_team = str(row.get("user_team", ""))
-        vic_name = str(row.get("user_name", "Unknown"))
+        att_x = float(att_x_v)
+        att_y = float(att_y_v)
+        att_z = float(att_z_v)
+        att_yaw = float(att_yaw_v)
+        att_team = str(att_team_v)
+        att_name = str(att_name_v)
+
+        vic_x = float(vic_x_v)
+        vic_y = float(vic_y_v)
+        vic_z = float(vic_z_v)
+        vic_yaw = float(vic_yaw_v)
+        vic_team = str(vic_team_v)
+        vic_name = str(vic_name_v)
 
         dist_units = math.sqrt(
             (att_x - vic_x) ** 2 + (att_y - vic_y) ** 2 + (att_z - vic_z) ** 2
@@ -404,16 +518,23 @@ def _project_duel_observations(
 
         # 1. Attacker was holding -> holder WON duel
         if (
-            bool(row.get("is_attacker_holding", False))
-            and float(row.get("attacker_hold_duration_s", 0.0)) >= min_hold_s
-            and str(row.get("attacker_layer", layer)) == layer
+            bool(is_att_hold_v)
+            and float(att_hold_s_v) >= min_hold_s
+            and str(att_layer_v) == layer
             and (side_filter == "ALL" or att_team == side_filter)
         ):
-            ax = float(row.get("attacker_anchor_X", att_x))
-            ay = float(row.get("attacker_anchor_Y", att_y))
-            ayaw = float(row.get("attacker_anchor_yaw", att_yaw))
+            ax = float(att_ax_v)
+            ay = float(att_ay_v)
+            ayaw = float(att_ayaw_v)
             if not math.isfinite(ax) or not math.isfinite(ay):
                 ax, ay = att_x, att_y
+            fallback_yaw = normalize_angle_deg(ayaw if math.isfinite(ayaw) else att_yaw)
+            dist_2d = math.hypot(vic_x - att_x, vic_y - att_y)
+            duel_yaw = (
+                normalize_angle_deg(math.degrees(math.atan2(vic_y - att_y, vic_x - att_x)))
+                if dist_2d >= 1.0
+                else fallback_yaw
+            )
             h_px, h_py = world_to_radar(att_x, att_y, overview)
             e_px, e_py = world_to_radar(vic_x, vic_y, overview)
             a_px, a_py = world_to_radar(ax, ay, overview)
@@ -430,18 +551,19 @@ def _project_duel_observations(
                     "enemy_py": round(float(e_py), 2),
                     "holder_yaw": round(att_yaw, 1),
                     "enemy_yaw": round(vic_yaw, 1),
+                    "duel_yaw": float(duel_yaw),
                     "anchor_px": float(a_px),
                     "anchor_py": float(a_py),
                     "anchor_world_x": ax,
                     "anchor_world_y": ay,
-                    "anchor_yaw": ayaw if math.isfinite(ayaw) else att_yaw,
+                    "anchor_yaw": fallback_yaw,
                     "weapon": weapon,
                     "weapon_class": weapon_class,
                     "headshot": headshot,
                     "throughsmoke": throughsmoke,
                     "wallbang": wallbang,
                     "attackerblind": attackerblind,
-                    "hold_duration_s": round(float(row.get("attacker_hold_duration_s", 0.0)), 2),
+                    "hold_duration_s": round(float(att_hold_s_v), 2),
                     "distance_units": round(dist_units, 1),
                     "round_num": round_num,
                     "phase": phase,
@@ -452,16 +574,23 @@ def _project_duel_observations(
 
         # 2. Victim was holding -> holder LOST duel
         if (
-            bool(row.get("is_victim_holding", False))
-            and float(row.get("victim_hold_duration_s", 0.0)) >= min_hold_s
-            and str(row.get("victim_layer", layer)) == layer
+            bool(is_vic_hold_v)
+            and float(vic_hold_s_v) >= min_hold_s
+            and str(vic_layer_v) == layer
             and (side_filter == "ALL" or vic_team == side_filter)
         ):
-            vx = float(row.get("victim_anchor_X", vic_x))
-            vy = float(row.get("victim_anchor_Y", vic_y))
-            vyaw = float(row.get("victim_anchor_yaw", vic_yaw))
+            vx = float(vic_ax_v)
+            vy = float(vic_ay_v)
+            vyaw = float(vic_ayaw_v)
             if not math.isfinite(vx) or not math.isfinite(vy):
                 vx, vy = vic_x, vic_y
+            fallback_yaw = normalize_angle_deg(vyaw if math.isfinite(vyaw) else vic_yaw)
+            dist_2d = math.hypot(att_x - vic_x, att_y - vic_y)
+            duel_yaw = (
+                normalize_angle_deg(math.degrees(math.atan2(att_y - vic_y, att_x - vic_x)))
+                if dist_2d >= 1.0
+                else fallback_yaw
+            )
             h_px, h_py = world_to_radar(vic_x, vic_y, overview)
             e_px, e_py = world_to_radar(att_x, att_y, overview)
             a_px, a_py = world_to_radar(vx, vy, overview)
@@ -478,18 +607,19 @@ def _project_duel_observations(
                     "enemy_py": round(float(e_py), 2),
                     "holder_yaw": round(vic_yaw, 1),
                     "enemy_yaw": round(att_yaw, 1),
+                    "duel_yaw": float(duel_yaw),
                     "anchor_px": float(a_px),
                     "anchor_py": float(a_py),
                     "anchor_world_x": vx,
                     "anchor_world_y": vy,
-                    "anchor_yaw": vyaw if math.isfinite(vyaw) else vic_yaw,
+                    "anchor_yaw": fallback_yaw,
                     "weapon": weapon,
                     "weapon_class": weapon_class,
                     "headshot": headshot,
                     "throughsmoke": throughsmoke,
                     "wallbang": wallbang,
                     "attackerblind": attackerblind,
-                    "hold_duration_s": round(float(row.get("victim_hold_duration_s", 0.0)), 2),
+                    "hold_duration_s": round(float(vic_hold_s_v), 2),
                     "distance_units": round(dist_units, 1),
                     "round_num": round_num,
                     "phase": phase,
@@ -499,16 +629,16 @@ def _project_duel_observations(
             )
 
         # 3. Assister was holding
-        ass_team = str(row.get("assister_team", ""))
+        ass_team = str(ass_team_v)
         if (
-            bool(row.get("is_assister_holding", False))
-            and float(row.get("assister_hold_duration_s", 0.0)) >= min_hold_s
-            and str(row.get("assister_layer", layer)) == layer
+            bool(is_ass_hold_v)
+            and float(ass_hold_s_v) >= min_hold_s
+            and str(ass_layer_v) == layer
             and (side_filter == "ALL" or ass_team == side_filter)
         ):
-            sx = float(row.get("assister_anchor_X", math.nan))
-            sy = float(row.get("assister_anchor_Y", math.nan))
-            syaw = float(row.get("assister_anchor_yaw", 0.0))
+            sx = float(ass_ax_v)
+            sy = float(ass_ay_v)
+            syaw = float(ass_ayaw_v)
             if math.isfinite(sx) and math.isfinite(sy):
                 s_px, s_py = world_to_radar(sx, sy, overview)
                 assist_rows.append(
@@ -516,7 +646,7 @@ def _project_duel_observations(
                         "anchor_px": float(s_px),
                         "anchor_py": float(s_py),
                         "anchor_yaw": syaw if math.isfinite(syaw) else 0.0,
-                        "hold_duration_s": float(row.get("assister_hold_duration_s", 0.0)),
+                        "hold_duration_s": float(ass_hold_s_v),
                     }
                 )
 
@@ -561,6 +691,7 @@ def _public_duel_dict(record: dict[str, Any]) -> dict[str, Any]:
         "enemy_py": record["enemy_py"],
         "holder_yaw": record["holder_yaw"],
         "enemy_yaw": record["enemy_yaw"],
+        "duel_yaw": round(float(record["duel_yaw"]), 1),
         "holder_won": bool(record["holder_won"]),
         "holder_side": record["holder_side"],
         "holder_name": record["holder_name"],
@@ -610,7 +741,8 @@ def cluster_positions(
     py = holder_df["anchor_py"].to_numpy(dtype=np.float64)
     wx = holder_df["anchor_world_x"].to_numpy(dtype=np.float64)
     wy = holder_df["anchor_world_y"].to_numpy(dtype=np.float64)
-    yaw = holder_df["anchor_yaw"].to_numpy(dtype=np.float64)
+    yaw_col = "duel_yaw" if "duel_yaw" in holder_df.columns else "anchor_yaw"
+    yaw = holder_df[yaw_col].to_numpy(dtype=np.float64)
     n = len(holder_df)
 
     # Precompute local density scores: exact O(N^2) only for tiny N, fast
@@ -629,7 +761,7 @@ def cluster_positions(
         bx = np.floor(px / cell).astype(np.int64)
         by = np.floor(py / cell).astype(np.int64)
         if separate:
-            n_yaw_bins = 8  # 45 deg sectors; neighbor check covers +/-45 deg (~65 deg sep)
+            n_yaw_bins = 12  # 30 deg sectors; neighbor check covers +/-45 deg from center
             byaw = np.floor(((yaw + 180.0) % 360.0) / (360.0 / n_yaw_bins)).astype(np.int64) % n_yaw_bins
             counts3: Counter[tuple[int, int, int]] = Counter(
                 zip(bx.tolist(), by.tolist(), byaw.tolist())
@@ -680,7 +812,7 @@ def cluster_positions(
     # per-cluster hold_time_seconds takes <1ms even with 1M+ holding ticks!
     t_grid_res = 256
     t_scale = t_grid_res / float(overview.size)
-    t_n_yaw = 12  # 30-degree sectors
+    t_n_yaw = 24  # 15-degree sectors for tighter sep_deg hold occupancy lookup
     t_yaw_step = 360.0 / t_n_yaw
     tick_bins_3d: np.ndarray | None = None
     tick_bins_2d: np.ndarray | None = None
@@ -697,11 +829,27 @@ def cluster_positions(
                     np.floor(((tick_yaw[tvalid] + 180.0) % 360.0) / t_yaw_step).astype(np.int64)
                     % t_n_yaw
                 )
-                tick_bins_3d = np.zeros((t_grid_res, t_grid_res, t_n_yaw), dtype=np.float32)
-                np.add.at(tick_bins_3d, (tgy_v, tgx_v, tby), tdt_v.astype(np.float32))
+                flat_3d = (tgy_v * t_grid_res + tgx_v) * t_n_yaw + tby
+                tick_bins_3d = (
+                    np.bincount(
+                        flat_3d,
+                        weights=tdt_v,
+                        minlength=t_grid_res * t_grid_res * t_n_yaw,
+                    )
+                    .reshape((t_grid_res, t_grid_res, t_n_yaw))
+                    .astype(np.float32)
+                )
             else:
-                tick_bins_2d = np.zeros((t_grid_res, t_grid_res), dtype=np.float32)
-                np.add.at(tick_bins_2d, (tgy_v, tgx_v), tdt_v.astype(np.float32))
+                flat_2d = tgy_v * t_grid_res + tgx_v
+                tick_bins_2d = (
+                    np.bincount(
+                        flat_2d,
+                        weights=tdt_v,
+                        minlength=t_grid_res * t_grid_res,
+                    )
+                    .reshape((t_grid_res, t_grid_res))
+                    .astype(np.float32)
+                )
     bin_r = max(1, int(math.ceil(radius_px * t_scale)))
     # Precompute integer offsets inside the circle of radius radius_px * t_scale
     rad_cells = radius_px * t_scale
@@ -728,6 +876,22 @@ def cluster_positions(
         members = np.flatnonzero(in_cluster)
         if members.size == 0:
             continue
+
+        # Prune any duel_yaw outliers (> 50 deg from circular mean dominant_yaw)
+        # back into the unassigned pool so opposite/off-angle duels form their own cluster.
+        if separate and members.size > 1:
+            for _ in range(max(6, int(members.size))):
+                dom_yaw = circular_mean_deg(yaw[members])
+                diffs = _angular_diff_array(dom_yaw, yaw[members])
+                keep = diffs <= 50.0
+                if np.all(keep):
+                    break
+                if not np.any(keep):
+                    best = int(np.argmin(diffs))
+                    members = members[best : best + 1]
+                    break
+                members = members[keep]
+
         assigned[members] = True
 
         cx = float(np.mean(px[members]))
@@ -764,7 +928,7 @@ def cluster_positions(
             rxs_ok = rxs[ok]
             if tick_bins_3d is not None:
                 c_bin = int(math.floor(((dom_yaw + 180.0) % 360.0) / t_yaw_step)) % t_n_yaw
-                half_span = int(math.ceil(sep_deg / t_yaw_step))
+                half_span = max(0, int(round(sep_deg / t_yaw_step)))
                 yaw_bins = np.array(
                     [(c_bin + o) % t_n_yaw for o in range(-half_span, half_span + 1)],
                     dtype=np.int64,
@@ -831,15 +995,17 @@ def cluster_positions(
             break
 
     # Deterministic tie-breaking by duels, px, py
-    rank_by = (filters.rank_by or "volume").lower()
-    if rank_by == "kd":
+    rank_by = (filters.rank_by or "win_rate").lower()
+    if rank_by == "win_rate":
+        filtered.sort(key=lambda c: (-c["win_rate"], -c["duels"], c["px"], c["py"]))
+    elif rank_by == "kd":
         filtered.sort(key=lambda c: (-c["kd"], -c["win_rate"], -c["duels"], c["px"], c["py"]))
     elif rank_by == "kda":
         filtered.sort(key=lambda c: (-c["kda"], -c["win_rate"], -c["duels"], c["px"], c["py"]))
     elif rank_by == "held":
         filtered.sort(key=lambda c: (-c["hold_time_seconds"], -c["duels"], c["px"], c["py"]))
     else:  # volume
-        filtered.sort(key=lambda c: (-c["duels"], -c["kd"], c["px"], c["py"]))
+        filtered.sort(key=lambda c: (-c["duels"], -c["win_rate"], c["px"], c["py"]))
 
     top_positions = filtered[: max(1, int(filters.top_n))]
     result: list[dict[str, Any]] = []

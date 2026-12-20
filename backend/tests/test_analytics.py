@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import base64
 import io
+import math
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 from PIL import Image
 
 from app.analytics import AnalysisFilters, analyze_map, bayesian_win_rate, canonicalize_weapon
-from app.coords import MapLayer, MapOverview
+from app.coords import MapLayer, MapOverview, load_maps_meta
+from app.hold_detector import angular_diff_deg
 
 
 def _make_nuke_overview() -> MapOverview:
@@ -52,6 +56,10 @@ def _make_synthetic_duels() -> tuple[pd.DataFrame, pd.DataFrame]:
         side: str = "CT",
     ) -> None:
         total = wins + losses
+        rad = math.radians(yaw)
+        ex = x + 400.0 * math.cos(rad)
+        ey = y + 400.0 * math.sin(rad)
+        enemy_yaw = ((yaw + 180.0 + 180.0) % 360.0) - 180.0
         for i in range(total):
             won = i < wins
             if won:
@@ -88,10 +96,10 @@ def _make_synthetic_duels() -> tuple[pd.DataFrame, pd.DataFrame]:
                         "user_steamid": 2,
                         "user_name": "b1t",
                         "user_team": "T" if side == "CT" else "CT",
-                        "user_X": x + 400.0,
-                        "user_Y": y,
+                        "user_X": ex,
+                        "user_Y": ey,
                         "user_Z": z,
-                        "user_yaw": 180.0,
+                        "user_yaw": enemy_yaw,
                         "is_victim_holding": False,
                         "victim_anchor_X": float("nan"),
                         "victim_anchor_Y": float("nan"),
@@ -131,10 +139,10 @@ def _make_synthetic_duels() -> tuple[pd.DataFrame, pd.DataFrame]:
                         "attacker_steamid": 2,
                         "attacker_name": "b1t",
                         "attacker_team": "T" if side == "CT" else "CT",
-                        "attacker_X": x + 400.0,
-                        "attacker_Y": y,
+                        "attacker_X": ex,
+                        "attacker_Y": ey,
                         "attacker_Z": z,
-                        "attacker_yaw": 180.0,
+                        "attacker_yaw": enemy_yaw,
                         "is_attacker_holding": False,
                         "attacker_anchor_X": float("nan"),
                         "attacker_anchor_Y": float("nan"),
@@ -204,7 +212,7 @@ def test_bayesian_smoothing_prevents_one_zero_noise() -> None:
     assert wr_30_10 > 0.72
 
 
-def test_heatmap_png_is_valid_rgba_256() -> None:
+def test_heatmap_png_is_valid_rgba_512() -> None:
     ov = _make_nuke_overview()
     holds_df, duels_df = _make_synthetic_duels()
     for metric in ("kd", "kda", "win_rate", "held"):
@@ -217,11 +225,16 @@ def test_heatmap_png_is_valid_rgba_256() -> None:
             total_kills=len(duels_df),
             filters=AnalysisFilters(layer="upper", metric=metric),
         )
+        assert res["grid_size"] == 512
         img = _decode_data_url(res["heatmap"]["image_data_url"])
         assert img.mode == "RGBA"
-        assert img.size == (256, 256)
+        assert img.size == (512, 512)
         arr = np.asarray(img)
-        assert arr[:, :, 3].max() > 0, f"{metric} heatmap should have visible pixels"
+        alpha = arr[:, :, 3]
+        assert alpha.max() > 0, f"{metric} heatmap should have visible pixels"
+        nz_alpha = alpha[alpha > 0]
+        assert nz_alpha.min() <= 3, f"{metric} smoothstep fade should reach near-zero smoothly"
+        assert np.all(arr[alpha == 0, :3] == 0), "Transparent void should have zeroed RGB"
 
 
 def test_clustering_min_duels_sightline_and_layer_split() -> None:
@@ -254,6 +267,7 @@ def test_clustering_min_duels_sightline_and_layer_split() -> None:
         "enemy_py",
         "holder_yaw",
         "enemy_yaw",
+        "duel_yaw",
         "holder_won",
         "holder_side",
         "holder_name",
@@ -322,3 +336,188 @@ def test_weapon_canonicalization_deduplicates_top_weapons() -> None:
     top_weapons = res["positions"][0]["top_weapons"]
     assert len(top_weapons) == len(set(top_weapons)), f"Duplicate weapons in {top_weapons}"
     assert top_weapons == ["ak47", "awp", "m4a1_silencer"]
+
+
+def test_opposite_kill_angles_at_exact_same_spot_separate_cleanly() -> None:
+    """10 duels facing 0 deg and 10 duels facing 180 deg at the exact same (x, y)
+    must form 2 separate clusters, even if pre-kill anchor_yaw is identical."""
+    ov = _make_nuke_overview()
+    duel_rows = []
+    tick_rows = []
+    hx, hy, hz = -300.0, 200.0, -250.0
+
+    for idx, (ex, ey, won) in enumerate(
+        [(hx + 450.0, hy, i < 8) for i in range(10)]
+        + [(hx - 450.0, hy, i < 3) for i in range(10)]
+    ):
+        if won:
+            duel_rows.append(
+                {
+                    "kill_id": f"same_{idx}",
+                    "demo_id": "d1",
+                    "match_label": "G2 vs Vitality",
+                    "match_date": "2026-04-05",
+                    "round_num": idx + 1,
+                    "tick": 200 + idx * 10,
+                    "game_time": 12.0 + idx,
+                    "phase": "pre_plant",
+                    "weapon": "m4a1_silencer",
+                    "weapon_class": "rifle",
+                    "headshot": True,
+                    "throughsmoke": False,
+                    "penetrated": False,
+                    "attackerblind": False,
+                    "attacker_steamid": 1,
+                    "attacker_name": "NiKo",
+                    "attacker_team": "CT",
+                    "attacker_X": hx,
+                    "attacker_Y": hy,
+                    "attacker_Z": hz,
+                    "attacker_yaw": 0.0,
+                    "is_attacker_holding": True,
+                    "attacker_anchor_X": hx,
+                    "attacker_anchor_Y": hy,
+                    "attacker_anchor_Z": hz,
+                    "attacker_anchor_yaw": 0.0,  # Intentionally identical pre-kill yaw
+                    "attacker_hold_duration_s": 3.0,
+                    "attacker_layer": "upper",
+                    "user_steamid": 2,
+                    "user_name": "ropz",
+                    "user_team": "T",
+                    "user_X": ex,
+                    "user_Y": ey,
+                    "user_Z": hz,
+                    "user_yaw": 180.0,
+                    "is_victim_holding": False,
+                    "victim_anchor_X": float("nan"),
+                    "victim_anchor_Y": float("nan"),
+                    "victim_anchor_Z": float("nan"),
+                    "victim_anchor_yaw": float("nan"),
+                    "victim_hold_duration_s": 0.0,
+                    "victim_layer": "upper",
+                    "assister_steamid": None,
+                    "assister_name": None,
+                    "assister_team": "",
+                    "is_assister_holding": False,
+                    "assister_anchor_X": float("nan"),
+                    "assister_anchor_Y": float("nan"),
+                    "assister_anchor_Z": float("nan"),
+                    "assister_anchor_yaw": float("nan"),
+                    "assister_hold_duration_s": 0.0,
+                    "assister_layer": "",
+                }
+            )
+        else:
+            duel_rows.append(
+                {
+                    "kill_id": f"same_{idx}",
+                    "demo_id": "d1",
+                    "match_label": "G2 vs Vitality",
+                    "match_date": "2026-04-05",
+                    "round_num": idx + 1,
+                    "tick": 200 + idx * 10,
+                    "game_time": 12.0 + idx,
+                    "phase": "pre_plant",
+                    "weapon": "ak47",
+                    "weapon_class": "rifle",
+                    "headshot": False,
+                    "throughsmoke": False,
+                    "penetrated": False,
+                    "attackerblind": False,
+                    "attacker_steamid": 2,
+                    "attacker_name": "ropz",
+                    "attacker_team": "T",
+                    "attacker_X": ex,
+                    "attacker_Y": ey,
+                    "attacker_Z": hz,
+                    "attacker_yaw": 0.0,
+                    "is_attacker_holding": False,
+                    "attacker_anchor_X": float("nan"),
+                    "attacker_anchor_Y": float("nan"),
+                    "attacker_anchor_Z": float("nan"),
+                    "attacker_anchor_yaw": float("nan"),
+                    "attacker_hold_duration_s": 0.0,
+                    "attacker_layer": "upper",
+                    "user_steamid": 1,
+                    "user_name": "NiKo",
+                    "user_team": "CT",
+                    "user_X": hx,
+                    "user_Y": hy,
+                    "user_Z": hz,
+                    "user_yaw": 0.0,
+                    "is_victim_holding": True,
+                    "victim_anchor_X": hx,
+                    "victim_anchor_Y": hy,
+                    "victim_anchor_Z": hz,
+                    "victim_anchor_yaw": 0.0,  # Intentionally identical pre-kill yaw
+                    "victim_hold_duration_s": 2.5,
+                    "victim_layer": "upper",
+                    "assister_steamid": None,
+                    "assister_name": None,
+                    "assister_team": "",
+                    "is_assister_holding": False,
+                    "assister_anchor_X": float("nan"),
+                    "assister_anchor_Y": float("nan"),
+                    "assister_anchor_Z": float("nan"),
+                    "assister_anchor_yaw": float("nan"),
+                    "assister_hold_duration_s": 0.0,
+                    "assister_layer": "",
+                }
+            )
+
+    holds_df = pd.DataFrame(tick_rows)
+    duels_df = pd.DataFrame(duel_rows)
+
+    res = analyze_map(
+        "de_nuke",
+        ov,
+        holds_df,
+        duels_df,
+        demo_count=1,
+        total_kills=len(duels_df),
+        filters=AnalysisFilters(layer="upper", metric="win_rate", rank_by="win_rate", min_duels=6),
+    )
+    positions = res["positions"]
+    assert len(positions) == 2
+    assert positions[0]["duels"] == 10
+    assert positions[1]["duels"] == 10
+    # Ranked by win_rate descending: 8-2 (0.731) before 3-7 (0.346)
+    assert positions[0]["win_rate"] > positions[1]["win_rate"]
+    for pos in positions:
+        max_dev = max(angular_diff_deg(d["duel_yaw"], pos["dominant_yaw"]) for d in pos["duels_list"])
+        assert max_dev <= 50.0, f"Position {pos['id']} had max_dev={max_dev:.1f} > 50 deg"
+
+
+def test_real_mirage_cache_zero_angular_outliers() -> None:
+    """Real-data invariant: across all Top-20 positions on de_mirage, 0 duels deviate > 52 deg."""
+    repo_root = Path(__file__).resolve().parents[2]
+    duels_path = repo_root / "data" / "cache" / "holds" / "de_mirage_r120.0_w2.5_duels.parquet"
+    holds_path = repo_root / "data" / "cache" / "holds" / "de_mirage_r120.0_w2.5_holds.parquet"
+    if not duels_path.exists() or not holds_path.exists():
+        pytest.skip("de_mirage parquet cache not present")
+
+    maps_meta = load_maps_meta()
+    ov = maps_meta["de_mirage"]
+    duels_df = pd.read_parquet(duels_path)
+    holds_df = pd.read_parquet(holds_path)
+
+    res = analyze_map(
+        "de_mirage",
+        ov,
+        holds_df,
+        duels_df,
+        demo_count=1,
+        total_kills=len(duels_df),
+        filters=AnalysisFilters(layer="upper", metric="win_rate", rank_by="win_rate"),
+    )
+    positions = res["positions"]
+    assert len(positions) == 20
+    # Verify non-increasing win_rate ranking
+    win_rates = [p["win_rate"] for p in positions]
+    assert win_rates == sorted(win_rates, reverse=True)
+    for pos in positions:
+        for d in pos["duels_list"]:
+            dev = angular_diff_deg(d["duel_yaw"], pos["dominant_yaw"])
+            assert dev <= 52.0, (
+                f"de_mirage {pos['id']} duel {d['id']} deviated {dev:.1f} deg from {pos['dominant_yaw']}"
+            )

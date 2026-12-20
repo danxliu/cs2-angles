@@ -174,20 +174,22 @@ def test_api_endpoints_and_404(tmp_path: Path, monkeypatch) -> None:
     assert any(m["name"] == "de_mirage" and m["demo_count"] == 1 for m in maps_list)
     assert any(m["name"] == "de_cache" and m["demo_count"] == 0 for m in maps_list)
 
-    r_analysis = client.get("/api/maps/de_mirage/analysis?metric=win_rate&min_duels=2")
+    r_analysis = client.get("/api/maps/de_mirage/analysis?metric=win_rate&rank_by=win_rate&min_duels=2")
     assert r_analysis.status_code == 200
     body = r_analysis.json()
     assert body["map_name"] == "de_mirage"
-    assert body["grid_size"] == 256
+    assert body["grid_size"] == 512
+    assert body["heatmap"]["metric"] == "win_rate"
     assert body["heatmap"]["image_data_url"].startswith("data:image/png;base64,")
     assert body["summary"]["total_hold_duels"] == 4
     assert len(body["positions"]) == 1
 
     pos = body["positions"][0]
+    assert "duel_yaw" in pos["duels_list"][0]
     assert len(pos["duels_list"]) == 4
 
     r_duels = client.get(
-        f"/api/maps/de_mirage/positions/{pos['id']}/duels?metric=win_rate&min_duels=2"
+        f"/api/maps/de_mirage/positions/{pos['id']}/duels?metric=win_rate&rank_by=win_rate&min_duels=2"
     )
     assert r_duels.status_code == 200
     assert r_duels.json()["count"] == 4

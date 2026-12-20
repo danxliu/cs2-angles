@@ -6,6 +6,7 @@ Source: https://raw.githubusercontent.com/MurkyYT/cs2-map-icons/main/data/availa
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -17,7 +18,7 @@ from PIL import Image, ImageFilter
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RAW_DIR = REPO_ROOT / "data" / "cache" / "maps_raw"
-OUT_DIR = REPO_ROOT / "frontend" / "public" / "maps"
+OUT_DIR = REPO_ROOT / "web" / "public" / "maps"
 META_PATH = OUT_DIR / "maps_meta.json"
 
 AVAILABLE_JSON_URL = (
@@ -35,8 +36,22 @@ ACTIVE_DUTY_MAPS = [
 ]
 TARGET_MAPS = ACTIVE_DUTY_MAPS
 
-# Dark slate background matching the frontend theme (#0f172a)
-BG_RGB = np.array([15, 23, 42], dtype=np.float32)
+# Dark slate (#0f172a) and neutral zinc (#09090b) radar palettes
+THEMES: dict[str, dict[str, np.ndarray]] = {
+    "slate": {
+        "bg": np.array([15.0, 23.0, 42.0], dtype=np.float32),
+        "low": np.array([24.0, 32.0, 46.0], dtype=np.float32),
+        "mid": np.array([68.0, 79.0, 96.0], dtype=np.float32),
+        "high": np.array([150.0, 162.0, 178.0], dtype=np.float32),
+    },
+    "zinc": {
+        "bg": np.array([9.0, 9.0, 11.0], dtype=np.float32),
+        "low": np.array([24.0, 24.0, 28.0], dtype=np.float32),
+        "mid": np.array([68.0, 70.0, 76.0], dtype=np.float32),
+        "high": np.array([150.0, 152.0, 160.0], dtype=np.float32),
+    },
+}
+BG_RGB = THEMES["slate"]["bg"]
 TARGET_SIZE = 1024
 
 
@@ -70,13 +85,20 @@ def pick_radar_url(radar_paths: list[str], map_name: str, lower: bool = False) -
     return candidates[0]
 
 
-def stylize_radar_bw(src_path: Path, dst_path: Path, size: int = TARGET_SIZE) -> dict[str, Any]:
+def stylize_radar_bw(
+    src_path: Path,
+    dst_path: Path,
+    size: int = TARGET_SIZE,
+    theme: str = "slate",
+) -> dict[str, Any]:
     """Convert an official CS2 RGBA radar PNG into a crisp monochrome radar.
 
-    Produces a high-contrast dark-slate background (#0f172a) with clean cool-gray
-    walkable floors, dark structural walls, and subtle crisp white-gray outlines
-    so red/amber/green heatmaps remain vivid and legible.
+    Produces a high-contrast dark background with clean cool-gray walkable floors,
+    dark structural walls, and subtle crisp outlines so red/amber/green heatmaps
+    remain vivid and legible at high zoom.
     """
+    palette = THEMES.get(theme, THEMES["slate"])
+    bg_rgb = palette["bg"]
     img = Image.open(src_path).convert("RGBA")
     if img.size != (size, size):
         img = img.resize((size, size), Image.Resampling.LANCZOS)
@@ -109,13 +131,10 @@ def stylize_radar_bw(src_path: Path, dst_path: Path, size: int = TARGET_SIZE) ->
     curved = np.power(norm, 0.85)
     curved = np.clip((curved - 0.06) / 0.90, 0.0, 1.0)
 
-    # Map normalized luminance to a subtle cool-slate monochrome ramp
-    # Low (walls/shadows/borders): [24, 32, 46]
-    # Mid (structures/ramps):      [66, 77, 94]
-    # High (walkable floor/sites): [138, 151, 168]
-    c_low = np.array([24.0, 32.0, 46.0], dtype=np.float32)
-    c_mid = np.array([68.0, 79.0, 96.0], dtype=np.float32)
-    c_high = np.array([150.0, 162.0, 178.0], dtype=np.float32)
+    # Map normalized luminance to a subtle monochrome ramp
+    c_low = palette["low"]
+    c_mid = palette["mid"]
+    c_high = palette["high"]
 
     low_t = np.clip(curved * 2.0, 0.0, 1.0)[..., None]
     high_t = np.clip((curved - 0.5) * 2.0, 0.0, 1.0)[..., None]
@@ -136,12 +155,16 @@ def stylize_radar_bw(src_path: Path, dst_path: Path, size: int = TARGET_SIZE) ->
     # Gently brighten sharp wall edges for crisp Leetify-style linework
     mapped = mapped + (edge[..., None] * 28.0)
 
-    # Alpha-composite map over dark slate background (#0f172a)
+    # Alpha-composite map over background
     soft_alpha = np.clip(alpha, 0.0, 1.0)[..., None]
-    comp = BG_RGB * (1.0 - soft_alpha) + np.clip(mapped, 0, 255) * soft_alpha
+    comp = bg_rgb * (1.0 - soft_alpha) + np.clip(mapped, 0, 255) * soft_alpha
 
     out_img = Image.fromarray(np.clip(comp, 0, 255).astype(np.uint8), mode="RGB")
-    out_img = out_img.filter(ImageFilter.UnsharpMask(radius=0.8, percent=70, threshold=3))
+    unsharp_radius = 1.0 if size >= 2048 else 0.8
+    unsharp_percent = 60 if size >= 2048 else 70
+    out_img = out_img.filter(
+        ImageFilter.UnsharpMask(radius=unsharp_radius, percent=unsharp_percent, threshold=3)
+    )
 
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     out_img.save(dst_path, format="PNG", optimize=True)
@@ -162,7 +185,7 @@ def extract_layers_from_info(
     radar_info: dict[str, Any],
     has_lower_radar: bool,
 ) -> list[dict[str, Any]]:
-    main_image = f"/maps/{map_name}_bw.png"
+    main_image = f"/maps/{map_name}.svg"
     lower_image = f"/maps/{map_name}_lower_bw.png"
     vsec = radar_info.get("verticalsections")
 
@@ -199,8 +222,55 @@ def extract_layers_from_info(
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Fetch/stylize CS2 monochrome radar PNGs.")
+    parser.add_argument("--size", type=int, default=TARGET_SIZE, help="Output radar image size (px).")
+    parser.add_argument("--out-dir", type=Path, default=OUT_DIR, help="Output directory for PNGs.")
+    parser.add_argument(
+        "--theme",
+        default="slate",
+        choices=sorted(THEMES.keys()),
+        help="Monochrome background/wall palette.",
+    )
+    parser.add_argument(
+        "--from-cache",
+        action="store_true",
+        help="Use already-downloaded raw PNGs in data/cache/maps_raw without network requests when present.",
+    )
+    parser.add_argument(
+        "--skip-meta",
+        action="store_true",
+        help="Do not write maps_meta.json (useful when generating only high-res PNGs).",
+    )
+    args = parser.parse_args()
+
+    out_dir: Path = args.out_dir
+    out_size: int = args.size
     RAW_DIR.mkdir(parents=True, exist_ok=True)
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.from_cache and args.skip_meta:
+        for map_name in TARGET_MAPS:
+            raw_main_path = RAW_DIR / f"{map_name}_radar_raw.png"
+            if raw_main_path.exists():
+                out_main_path = out_dir / f"{map_name}_bw.png"
+                stats_main = stylize_radar_bw(
+                    raw_main_path, out_main_path, size=out_size, theme=args.theme
+                )
+                print(
+                    f"[OK] {map_name:12s} main  ({stats_main['width']}x{stats_main['height']}) "
+                    f"out_mean={stats_main['out_mean_rgb']}"
+                )
+            raw_lower_path = RAW_DIR / f"{map_name}_lower_radar_raw.png"
+            if raw_lower_path.exists():
+                out_lower_path = out_dir / f"{map_name}_lower_bw.png"
+                stats_lower = stylize_radar_bw(
+                    raw_lower_path, out_lower_path, size=out_size, theme=args.theme
+                )
+                print(
+                    f"[OK] {map_name:12s} lower ({stats_lower['width']}x{stats_lower['height']}) "
+                    f"out_mean={stats_lower['out_mean_rgb']}"
+                )
+        return 0
 
     print(f"Fetching map index from {AVAILABLE_JSON_URL} ...")
     resp = requests.get(AVAILABLE_JSON_URL, timeout=30)
@@ -231,9 +301,10 @@ def main() -> int:
 
         # Download raw main radar
         raw_main_path = RAW_DIR / f"{map_name}_radar_raw.png"
-        download_file(main_url, raw_main_path)
-        out_main_path = OUT_DIR / f"{map_name}_bw.png"
-        stats_main = stylize_radar_bw(raw_main_path, out_main_path)
+        if not (args.from_cache and raw_main_path.exists()):
+            download_file(main_url, raw_main_path)
+        out_main_path = out_dir / f"{map_name}_bw.png"
+        stats_main = stylize_radar_bw(raw_main_path, out_main_path, size=out_size, theme=args.theme)
         print(
             f"[OK] {map_name:12s} main  <- {main_url.split('/')[-1]:30s} "
             f"cov={stats_main['raw_alpha_coverage']:.2%} "
@@ -246,9 +317,12 @@ def main() -> int:
         vsec = radar_info.get("verticalsections")
         if lower_url and isinstance(vsec, dict) and "lower" in vsec and "default" in vsec:
             raw_lower_path = RAW_DIR / f"{map_name}_lower_radar_raw.png"
-            download_file(lower_url, raw_lower_path)
-            out_lower_path = OUT_DIR / f"{map_name}_lower_bw.png"
-            stats_lower = stylize_radar_bw(raw_lower_path, out_lower_path)
+            if not (args.from_cache and raw_lower_path.exists()):
+                download_file(lower_url, raw_lower_path)
+            out_lower_path = out_dir / f"{map_name}_lower_bw.png"
+            stats_lower = stylize_radar_bw(
+                raw_lower_path, out_lower_path, size=out_size, theme=args.theme
+            )
             has_lower = True
             print(
                 f"[OK] {map_name:12s} lower <- {lower_url.split('/')[-1]:30s} "
@@ -268,12 +342,14 @@ def main() -> int:
             "pos_y": float(radar_info["pos_y"]),
             "scale": float(radar_info["scale"]),
             "size": TARGET_SIZE,
-            "image": f"/maps/{map_name}_bw.png",
+            "image": f"/maps/{map_name}.svg",
             "layers": layers,
         }
 
-    META_PATH.write_text(json.dumps(maps_meta, indent=2) + "\n", encoding="utf-8")
-    print(f"\nWrote {len(maps_meta)} maps to {META_PATH}")
+    if not args.skip_meta:
+        meta_path = out_dir / "maps_meta.json"
+        meta_path.write_text(json.dumps(maps_meta, indent=2) + "\n", encoding="utf-8")
+        print(f"\nWrote {len(maps_meta)} maps to {meta_path}")
     if missing:
         print(f"Missing maps: {missing}")
     return 0

@@ -27,7 +27,8 @@ def main() -> int:
         default=None,
         help="Optional single map name (e.g. de_mirage).",
     )
-    parser.add_argument("--metric", default="kd", choices=["kd", "kda", "win_rate", "held"])
+    parser.add_argument("--metric", default="win_rate", choices=["kd", "kda", "win_rate", "held"])
+    parser.add_argument("--rank-by", default="win_rate", choices=["win_rate", "kd", "kda", "held", "volume"])
     parser.add_argument("--min-duels", type=int, default=6)
     args = parser.parse_args()
 
@@ -68,6 +69,7 @@ def main() -> int:
                 filters=AnalysisFilters(
                     layer=lyr.id,
                     metric=args.metric,
+                    rank_by=args.rank_by,
                     min_duels=args.min_duels,
                 ),
             )

@@ -9,7 +9,7 @@ from typing import Any
 
 
 DEFAULT_MAPS_META_PATH = (
-    Path(__file__).resolve().parents[2] / "frontend" / "public" / "maps" / "maps_meta.json"
+    Path(__file__).resolve().parents[2] / "web" / "public" / "maps" / "maps_meta.json"
 )
 
 
