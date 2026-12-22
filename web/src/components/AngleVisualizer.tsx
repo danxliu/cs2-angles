@@ -385,6 +385,7 @@ export function AngleVisualizer() {
         >
           {selectedPosition && (
             <DuelPanel
+              mapName={selectedMap ?? ''}
               position={selectedPosition}
               duels={positionDuels}
               selectedDuelIndex={clampedDuelIndex}
